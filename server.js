@@ -8,7 +8,7 @@ const DEFAULT_FETCH_TIMEOUT_MS = Number(process.env.FETCH_TIMEOUT_MS || 8000);
 
 const manifest = {
   id: "org.mygreek.dual-anime",
-  version: "1.0.0",
+  version: "1.0.3",
   name: "GR Dub Anime (Dual Source)",
   description: "Ένωση δύο πηγών (sick: και an1me:) σε catalog, meta και stream",
   resources: ["catalog", "meta", "stream"],
