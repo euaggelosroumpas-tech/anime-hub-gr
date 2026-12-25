@@ -1,15 +1,14 @@
+
 const { addonBuilder, serveHTTP } = require("stremio-addon-sdk");
 
 const PORT = Number(process.env.PORT || 7000);
-const AN1ME_HOME = "https://an1me.to/";
-const AN1ME_EXAMPLE = "https://an1me.to/watch/one-piece-episode-1180/";
-const SICK_PROJECT = "https://sickfansubs.com/projects/904944d801099a29452e66e3e690d886";
+const API = "https://api.jikan.moe/v4";
 
 const manifest = {
   id: "gr.animehub.catalog",
-  version: "1.0.0",
+  version: "1.0.1",
   name: "Anime Hub GR",
-  description: "Ελληνικός κατάλογος anime με αναζήτηση και συνδέσμους προς An1me και Sick-Fansubs.",
+  description: "Ελληνικός κατάλογος anime με αναζήτηση.",
   resources: ["catalog", "meta"],
   types: ["series"],
   catalogs: [{
@@ -25,57 +24,112 @@ const builder = new addonBuilder(manifest);
 const cache = new Map();
 const TTL = 5 * 60 * 1000;
 
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
 async function jikan(path) {
   const cached = cache.get(path);
-  if (cached && Date.now() - cached.at < TTL) return cached.value;
-  const response = await fetch("https://api.jikan.moe/v4" + path, {
-    headers: { "User-Agent": "AnimeHubGR/1.0 (catalog addon)" }
-  });
-  if (!response.ok) throw new Error("Anime catalog API returned " + response.status);
-  const json = await response.json();
-  cache.set(path, { at: Date.now(), value: json });
-  return json;
+
+  if (cached && Date.now() - cached.at < TTL) {
+    return cached.value;
+  }
+
+  let lastError;
+
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      const response = await fetch(API + path, {
+        headers: {
+          "Accept": "application/json",
+          "User-Agent": "AnimeHubGR/1.0"
+        },
+        signal: AbortSignal.timeout(15000)
+      });
+
+      if (response.status === 429 || response.status >= 500) {
+        throw new Error("Jikan HTTP " + response.status);
+      }
+
+      if (!response.ok) {
+        throw new Error("Jikan HTTP " + response.status);
+      }
+
+      const json = await response.json();
+
+      cache.set(path, {
+        at: Date.now(),
+        value: json
+      });
+
+      return json;
+
+    } catch (error) {
+      lastError = error;
+      console.error(`Jikan attempt ${attempt}:`, error.message);
+
+      if (attempt < 3) {
+        await sleep(attempt * 2000);
+      }
+    }
+  }
+
+  throw lastError;
 }
 
 function toPreview(a) {
-  const image = a.images?.jpg?.large_image_url || a.images?.jpg?.image_url;
   return {
     id: `animehubgr:${a.mal_id}`,
     type: "series",
-    name: a.title_english || a.title || "Unknown anime",
-    poster: image,
+    name: a.title_english || a.title,
+    poster:
+      a.images?.jpg?.large_image_url ||
+      a.images?.jpg?.image_url,
     posterShape: "poster",
-    description: (a.synopsis || "Πληροφορίες anime από δημόσιο κατάλογο.").slice(0, 900),
-    releaseInfo: a.year ? String(a.year) : (a.aired?.prop?.from?.year ? String(a.aired.prop.from.year) : ""),
+    description: (a.synopsis || "Anime information").slice(0, 900),
+    releaseInfo: a.year ? String(a.year) : "",
     genres: (a.genres || []).map(g => g.name).slice(0, 8)
   };
 }
 
 builder.defineCatalogHandler(async ({ extra = {} }) => {
   try {
-    const q = (extra.search || "").trim();
+    const q = String(extra.search || "").trim();
+
+    const params = new URLSearchParams({
+      limit: "20",
+      order_by: "popularity",
+      sort: "asc"
+    });
+
     const path = q
-      ? `/anime?q=${encodeURIComponent(q)}&limit=20&order_by=popularity&sort=asc`
+      ? `/anime?q=${encodeURIComponent(q)}&${params}`
       : `/seasons/now?limit=20`;
+
+    console.log("Catalog request:", path);
+
     const result = await jikan(path);
-    return { metas: (result.data || []).map(toPreview) };
+    const metas = (result.data || []).map(toPreview);
+
+    console.log("Anime results:", metas.length);
+
+    return { metas };
+
   } catch (error) {
-    console.error("Catalog error:", error.message);
+    console.error("CATALOG ERROR:", error);
     return { metas: [] };
   }
 });
 
 builder.defineMetaHandler(async ({ id }) => {
-  const malId = String(id || "").split(":").pop();
-  if (!/^\d+$/.test(malId)) return { meta: null };
   try {
+    const malId = String(id).split(":").pop();
+
+    if (!/^\d+$/.test(malId)) {
+      return { meta: null };
+    }
+
     const result = await jikan(`/anime/${malId}/full`);
     const a = result.data;
-    const sourceLinks = [
-      `An1me: ${AN1ME_HOME}`,
-      `Παράδειγμα επεισοδίου An1me (One Piece 1180): ${AN1ME_EXAMPLE}`,
-      `Sick-Fansubs project: ${SICK_PROJECT}`
-    ].join("\n");
+
     return {
       meta: {
         id,
@@ -83,7 +137,7 @@ builder.defineMetaHandler(async ({ id }) => {
         name: a.title_english || a.title,
         poster: a.images?.jpg?.large_image_url,
         background: a.images?.jpg?.large_image_url,
-        description: `${a.synopsis || ""}\n\n--- Anime Hub GR / Πηγές ---\n${sourceLinks}`,
+        description: a.synopsis || "",
         releaseInfo: a.year ? String(a.year) : "",
         runtime: a.duration || undefined,
         genres: (a.genres || []).map(g => g.name),
@@ -91,11 +145,13 @@ builder.defineMetaHandler(async ({ id }) => {
         videos: []
       }
     };
+
   } catch (error) {
-    console.error("Metadata error:", error.message);
+    console.error("META ERROR:", error);
     return { meta: null };
   }
 });
 
 serveHTTP(builder.getInterface(), { port: PORT });
-console.log(`Anime Hub GR listening on http://127.0.0.1:${PORT}/manifest.json`);
+
+console.log(`Anime Hub GR running on port ${PORT}`);
