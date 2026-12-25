@@ -2,11 +2,11 @@
 const { addonBuilder, serveHTTP } = require("stremio-addon-sdk");
 
 const PORT = Number(process.env.PORT || 7000);
-const API = "https://api.jikan.moe/v4";
+const API = "https://api.tenrai.org/v1";
 
 const manifest = {
   id: "gr.animehub.catalog",
-  version: "1.0.1",
+  version: "1.0.2",
   name: "Anime Hub GR",
   description: "Ελληνικός κατάλογος anime με αναζήτηση.",
   resources: ["catalog", "meta"],
